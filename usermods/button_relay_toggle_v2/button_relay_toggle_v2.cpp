@@ -140,6 +140,36 @@ class UsermodButtonRelayToggle : public Usermod {
     bool _activeLow[4]      = { RELAY_1_ACTIVE_LOW, RELAY_2_ACTIVE_LOW, RELAY_3_ACTIVE_LOW, RELAY_4_ACTIVE_LOW };
     uint8_t _bootState[4]   = { RELAY_1_BOOT_STATE, RELAY_2_BOOT_STATE, RELAY_3_BOOT_STATE, RELAY_4_BOOT_STATE };
 
+    // MQTT /set commands are received on the AsyncTCP network task (ESP32) and
+    // only recorded here; loop() applies them (latest command per group wins).
+    #define RELAY_CMD_NONE -1
+    int8_t _pendingRelayCmd[4] = { RELAY_CMD_NONE, RELAY_CMD_NONE, RELAY_CMD_NONE, RELAY_CMD_NONE };
+    #ifdef ARDUINO_ARCH_ESP32
+    portMUX_TYPE _pendingMux = portMUX_INITIALIZER_UNLOCKED;
+    #endif
+
+    void setPendingRelayCmd(uint8_t i, int8_t cmd) {
+      #ifdef ARDUINO_ARCH_ESP32
+      portENTER_CRITICAL(&_pendingMux);
+      #endif
+      _pendingRelayCmd[i] = cmd;
+      #ifdef ARDUINO_ARCH_ESP32
+      portEXIT_CRITICAL(&_pendingMux);
+      #endif
+    }
+
+    int8_t takePendingRelayCmd(uint8_t i) {
+      #ifdef ARDUINO_ARCH_ESP32
+      portENTER_CRITICAL(&_pendingMux);
+      #endif
+      int8_t cmd = _pendingRelayCmd[i];
+      _pendingRelayCmd[i] = RELAY_CMD_NONE;
+      #ifdef ARDUINO_ARCH_ESP32
+      portEXIT_CRITICAL(&_pendingMux);
+      #endif
+      return cmd;
+    }
+
     int oldButtonPins[4];
     int oldRelayPins[4];
     uint8_t oldBootState[4];
@@ -288,6 +318,13 @@ class UsermodButtonRelayToggle : public Usermod {
     // Loop: check each button and process Home Assistant discovery if needed
     ////////////////////////////////////////////////////////////////////////////////
     void loop() override {
+      #ifndef WLED_DISABLE_MQTT
+      // Apply relay commands queued by onMqttMessage() (network task)
+      for (uint8_t i = 0; i < 4; i++) {
+        int8_t cmd = takePendingRelayCmd(i);
+        if (cmd != RELAY_CMD_NONE && enabled && _relayPins[i] != -1) applyRelayCommand(i, cmd == 1);
+      }
+      #endif
       if(!enabled) return;
       for(uint8_t i = 0; i < 4; i++){
         if(_buttonPins[i]!=-1) handleButtonPress(i);
@@ -1007,6 +1044,8 @@ class UsermodButtonRelayToggle : public Usermod {
     ////////////////////////////////////////////////////////////////////////////////
     // MQTT message handler for relay commands from Home Assistant
     ////////////////////////////////////////////////////////////////////////////////
+	// Runs on the AsyncTCP network task (ESP32): only match the topic and
+	// record the command; loop() applies it via applyRelayCommand().
 	bool onMqttMessage(char *topic, char *payload) override {
 	  #ifndef WLED_DISABLE_MQTT
 	  if (!WLED_MQTT_CONNECTED || !enabled) return false;
@@ -1034,7 +1073,21 @@ class UsermodButtonRelayToggle : public Usermod {
 		  _logUsermodB_R_T("Ignoring /set for group %u with invalid payload '%s'", i+1, payload);
 		  return true;
 		}
-		_logUsermodB_R_T("MQTT received relay %u to %s", i+1, desiredOn ? "ON":"OFF");
+		_logUsermodB_R_T("MQTT received relay %u to %s, queued for loop()", i+1, desiredOn ? "ON":"OFF");
+		setPendingRelayCmd(i, desiredOn ? 1 : 0);
+		return true;
+	  }
+      _logUsermodB_R_T("No matching MQTT topic found.");
+	  #endif
+	  return false;
+	}
+
+    ////////////////////////////////////////////////////////////////////////////////
+    // Apply a relay command received via MQTT (called from loop())
+    ////////////////////////////////////////////////////////////////////////////////
+	void applyRelayCommand(uint8_t i, bool desiredOn) {
+		#ifndef WLED_DISABLE_MQTT
+		_logUsermodB_R_T("Applying queued MQTT command for relay %u: %s", i+1, desiredOn ? "ON":"OFF");
 
 		// Current logical state (account for activeLow)
 		bool currentOn = _activeLow[i]
@@ -1044,7 +1097,7 @@ class UsermodButtonRelayToggle : public Usermod {
 		// If it's already in the requested state, ignore to avoid loops
 		if (desiredOn == currentOn) {
 		  _logUsermodB_R_T("Ignoring /set for group %u because already %s", i+1, desiredOn?"ON":"OFF");
-		  return true;
+		  return;
 		}
 
 		_logUsermodB_R_T("Applying /set for group %u -> %s", i + 1, desiredOn ? "ON" : "OFF");
@@ -1054,11 +1107,7 @@ class UsermodButtonRelayToggle : public Usermod {
 		char stateTopic[128];
 		snprintf_P(stateTopic, sizeof(stateTopic), "%s/Button_Relay_Toggle/group_%u/Relay", mqttDeviceTopic, i + 1);
 		publishMqttMessage(stateTopic, desiredOn ? "ON" : "OFF");
-		return true;
-	  }
-      _logUsermodB_R_T("No matching MQTT topic found.");
-	  #endif
-	  return false;
+		#endif
 	}
 
     ////////////////////////////////////////////////////////////////////////////////
