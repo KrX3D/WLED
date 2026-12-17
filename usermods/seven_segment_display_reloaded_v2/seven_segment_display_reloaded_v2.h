@@ -94,7 +94,6 @@ class MqttDeferredQueue {
 #endif
 };
 #endif // UM_MQTT_DEFERRED_QUEUE_DEFINED
-// AI: end
 
 // logging macro:
 #define _logUsermodSSDR(fmt, ...) \
