@@ -1157,7 +1157,6 @@ void WS2812FX::finalizeInit() {
   // the other option is saving UI settings which will cause enumeration
   enumerateLedmaps();
 
-  _hasWhiteChannel = _isOffRefreshRequired = false;
   BusManager::removeAll();
 
   unsigned digitalCount = 0;
@@ -1223,6 +1222,15 @@ void WS2812FX::finalizeInit() {
   busConfigs.clear();
   busConfigs.shrink_to_fit();
 
+  DEBUG_PRINTLN(F("Loading custom palettes"));
+  loadCustomPalettes(); // (re)load all custom palettes
+  initFromBuses(true);
+}
+
+// derives strip length and capabilities from the existing buses, (re)loads the default ledmap and (re)allocates the frame buffer
+// beginBuses = false is used to rebuild the strip object after a heap panic without touching the (still running) buses
+void WS2812FX::initFromBuses(bool beginBuses) {
+  _hasWhiteChannel = _isOffRefreshRequired = false;
   _length = 0;
   for (size_t i=0; i<BusManager::getNumBusses(); i++) {
     Bus *bus = BusManager::getBus(i);
@@ -1233,19 +1241,18 @@ void WS2812FX::finalizeInit() {
     _isOffRefreshRequired |= bus->isOffRefreshRequired() && !bus->isPWM(); // use refresh bit for phase shift with analog
     unsigned busEnd = bus->getStart() + bus->getLength();
     if (busEnd > _length) _length = busEnd;
+    if (!beginBuses) continue;
     // This must be done after all buses have been created, as some kinds (parallel I2S) interact
     bus->begin();
     bus->setBrightness(scaledBri(bri));
   }
-  BusManager::initializeABL(); // init brightness limiter
+  if (beginBuses) BusManager::initializeABL(); // init brightness limiter
   DEBUG_PRINTF_P(PSTR("Heap after buses: %d\n"), ESP.getFreeHeap());
 
   Segment::maxWidth  = _length;
   Segment::maxHeight = 1;
 
   //segments are created in makeAutoSegments();
-  DEBUG_PRINTLN(F("Loading custom palettes"));
-  loadCustomPalettes(); // (re)load all custom palettes
   DEBUG_PRINTLN(F("Loading custom ledmaps"));
   deserializeMap();     // (re)load default ledmap (will also setUpMatrix() if ledmap does not exist)
 

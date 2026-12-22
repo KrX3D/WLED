@@ -42,6 +42,7 @@ void WLED::loop()
 {
   static uint16_t      heapTime = 0;   // timestamp for heap check
   static uint8_t       heapDanger = 0; // counter for consecutive low-heap readings
+  static bool          stripRebuildPending = false; // strip was re-created by a heap panic and has no segments yet
 #ifdef WLED_DEBUG
   static unsigned long lastRun = 0;
   unsigned long        loopMillis = millis();
@@ -183,10 +184,30 @@ void WLED::loop()
     uint32_t heap = getContiguousFreeHeap(); // ESP32 family needs ~10k of contiguous free heap for UI to work properly
     #endif
     if (heap < MIN_HEAP_SIZE - 1024) heapDanger+=5; // allow 1k of "wiggle room" for things that do not respect min heap limits
-    else heapDanger = 0;
+    else {
+      heapDanger = 0;
+      if (stripRebuildPending) {
+        // heap has recovered after a panic: rebuild the strip on the existing buses so LEDs work again without a reboot
+        stripRebuildPending = false;
+        DEBUG_PRINTLN(F("Heap recovered, rebuilding strip"));
+        strip.initFromBuses(false);
+        strip.makeAutoSegments();
+        strip.setTransition(0);
+        colorUpdated(CALL_MODE_INIT); // does not send notifications
+        if (bootPreset > 0) applyPreset(bootPreset, CALL_MODE_INIT);
+        strip.setTransition(transitionDelayDefault);
+      }
+    }
     switch (heapDanger) {
       case 15: // 15 consecutive seconds
         DEBUG_PRINTLN(F("Heap low, purging segments"));
+        #ifndef WLED_DISABLE_MQTT
+        // a stale broker connection keeps queuing publishes in RAM; drop it and its queue (reconnects on its own)
+        if (mqtt) {
+          mqtt->disconnect(true);
+          mqtt->clearQueue(); // only works once disconnected
+        }
+        #endif
         strip.purgeSegments();
         strip.setTransition(0); // disable transitions
         for (unsigned i = 0; i < strip.getSegmentsNum(); i++) {
@@ -201,8 +222,29 @@ void WLED::loop()
         break;
       case 45: // 45 consecutive seconds
         DEBUG_PRINTF_P(PSTR("Heap panic! Reset strip, reset connection\n"));
-        strip.~WS2812FX();      // deallocate strip and all its memory
-        new(&strip) WS2812FX(); // re-create strip object, respecting current memory limits
+        {
+          // keep the configuration that only cfg.json load/setup() sets, the strip is rebuilt once heap recovers
+          const bool isMatrix = strip.isMatrix;
+          const bool autoSegments = strip.autoSegments;
+          const bool correctWB = strip.correctWB;
+          const bool cctFromRgb = strip.cctFromRgb;
+          const unsigned targetFps = strip.getTargetFps();
+          #ifndef WLED_DISABLE_2D
+          decltype(strip.panel) panel = std::move(strip.panel); // no allocation
+          #endif
+          strip.~WS2812FX();      // deallocate strip and all its memory
+          new(&strip) WS2812FX(); // re-create strip object, respecting current memory limits
+          strip.isMatrix = isMatrix;
+          strip.autoSegments = autoSegments;
+          strip.correctWB = correctWB;
+          strip.cctFromRgb = cctFromRgb;
+          strip.setTargetFps(targetFps);
+          #ifndef WLED_DISABLE_2D
+          strip.panel = std::move(panel);
+          #endif
+          strip.setShowCallback(handleOverlayDraw);
+          stripRebuildPending = true;
+        }
         if (!Update.isRunning()) forceReconnect = true; // in case wifi is broken, make sure UI comes back, set disableForceReconnect = true to avert
         errorFlag = ERR_NORAM; // alert UI  TODO: make this a distinct error: strip reset
         break;
