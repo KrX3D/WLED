@@ -869,7 +869,7 @@ WLED_GLOBAL JsonDocument *pDoc _INIT(&gDoc);
     #define WLED_SYSLOG_ENABLED_FEATURE true
   #endif
   // atomic, because the web server task changes it while the sender reads it
-  WLED_GLOBAL std::atomic<bool> syslogEnabled _INIT(WLED_SYSLOG_ENABLED_FEATURE);
+  WLED_GLOBAL std::atomic<bool> syslogEnabled _INIT_N(({WLED_SYSLOG_ENABLED_FEATURE})); // braces: "= x" needs C++17
   #ifndef WLED_SYSLOG_HOST
     #define WLED_SYSLOG_HOST ""
   #endif
